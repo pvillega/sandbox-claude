@@ -231,7 +231,7 @@ sandbox-setup [--rebuild <stack>]
 1. Validates prerequisites (OrbStack on macOS; Incus on Linux; `gh`, `ssh-keygen` on both)
 2. On macOS: creates OrbStack machine `sandbox` (Ubuntu Noble) -- skips if exists. On Linux: skips VM creation
 3. Installs Incus (inside VM on macOS, directly on host on Linux; Zabbly repo, btrfs backend, `incusbr0` bridge) -- skips if installed
-4. Applies default egress iptables rules on `incusbr0`
+4. Applies default egress iptables rules on `incusbr0` in a dedicated `SANDBOX-EGRESS` chain, and installs a `sandbox-egress` systemd unit that reapplies them at every boot. On macOS it also sets the sandbox VM's FORWARD policy to DROP. Safe to re-run
 5. Builds golden images: runs `stacks/base.sh` first, then each variant stack. Skips stacks that already have a `ready` snapshot
 
 ```bash
@@ -665,7 +665,7 @@ Or create a project-specific file and pass it with `--domains-file`.
 | **Per-container isolation** | Each container is a separate Incus system container with its own filesystem, process tree, and network namespace. At the network level, `security.port_isolation=true` on the default profile sets the kernel's `IFLA_BRPORT_ISOLATED` flag on each container's veth — containers can only communicate with the bridge gateway (for DNS/DHCP/NAT), not with each other. Combined with `security.ipv4_filtering` and `security.ipv6_filtering` for anti-spoofing. |
 | **SSH private keys** | Private keys live only in ssh-agent memory in the sandbox environment (VM on macOS, host on Linux). Key material never touches the container's disk. Each container has its own ssh-agent process — containers cannot see each other's keys. Keys are automatically cleaned up from GitHub when a container is destroyed with `--rm`. |
 | **Deploy key scoping** | Each deploy key is scoped to a single GitHub repository. A compromised container cannot access other repos. |
-| **Egress filtering** | Default iptables rules on `incusbr0` DROP all outbound traffic except DNS (53), HTTP (80), HTTPS (443), and SSH (22). Containers cannot reach arbitrary services unless explicitly opened with `sandbox-expose`. |
+| **Egress filtering** | Default iptables rules on `incusbr0` DROP all traffic leaving the bridge except DNS (53), HTTP (80), HTTPS (443), and SSH (22), whichever interface it would leave through. The `sandbox-egress` systemd unit reapplies them at boot, before Incus starts. Per-container rules (`--restrict-domains`, `sandbox-expose`) are not restored at boot; run `sandbox-stop` and `sandbox-start` on those containers after a restart. Containers cannot reach arbitrary services unless explicitly opened with `sandbox-expose`. |
 | **Domain-based HTTPS filtering** | Containers created with `--restrict-domains` can only reach HTTPS endpoints on an approved domain allowlist. Uses Squid in SNI peek/splice mode (inspects TLS ClientHello, no decryption/MITM). QUIC (UDP 443) is blocked for restricted containers. Fail-closed: if Squid is down, traffic hits a closed port. |
 | **Port isolation** | Extra ports opened via `sandbox-expose` use slot-based offsets (`port + slot`) so each container maps to a unique host port. Conflict detection prevents two containers from binding the same host port. Opening port 5432 on `proj-alpha` (slot 3 → host 5435) does not conflict with `proj-beta` (slot 5 → host 5437). |
 
