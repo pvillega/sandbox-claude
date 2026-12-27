@@ -111,37 +111,39 @@ ok "Container isolation active (port_isolation + ipv4/ipv6 filtering)"
 echo ""
 info "Step 4: Applying egress filtering rules..."
 _OIFACE="${OUTBOUND_IFACE}"
-vm_run bash << EGRESS
-set -e
 
-if iptables -L FORWARD -n 2>/dev/null | grep -q "incusbr0.*DROP"; then
-  echo "Egress rules already applied"
-  exit 0
+# 4a. Install iptables-persistent so rules reload on boot. Explicit step with
+# visible output; a failure here must not be silent.
+if ! vm_exec "dpkg -s iptables-persistent >/dev/null 2>&1"; then
+  info "Installing iptables-persistent in the sandbox VM..."
+  vm_exec "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent" \
+    || die "Failed to install iptables-persistent"
 fi
 
-# Default deny outbound from containers
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -j DROP
+# 4b. Drop any existing FORWARD rules that touch incusbr0 (duplicates from
+# earlier buggy runs) via save/filter/restore — atomic, preserves unrelated rules.
+vm_exec "iptables-save | grep -v 'incusbr0' | iptables-restore"
 
-# Allow DNS (TCP + UDP)
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p udp --dport 53 -j ACCEPT
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 53 -j ACCEPT
+# 4c. Append the canonical ruleset (allows first, then explicit DROP).
+vm_exec "iptables -A FORWARD -i '${_OIFACE}' -o incusbr0 -m state --state RELATED,ESTABLISHED -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p udp --dport 53 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 53 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 80 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 443 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p udp --dport 443 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 22 -j ACCEPT"
+vm_exec "iptables -A FORWARD -i incusbr0 -o '${_OIFACE}' -j DROP"
 
-# Allow HTTP
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 80 -j ACCEPT
+# 4d. macOS: the sandbox VM is dedicated to Incus, safe to fail-closed at the
+# policy level. Linux: the host may have other bridges (Docker, k8s, libvirt),
+# so leave the policy alone and rely on the explicit DROP rule above.
+if [[ "$SANDBOX_PLATFORM" == "macos" ]]; then
+  vm_exec "iptables -P FORWARD DROP"
+fi
 
-# Allow HTTPS (TCP + UDP for HTTP/3 QUIC)
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 443 -j ACCEPT
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p udp --dport 443 -j ACCEPT
-
-# Allow SSH (git over SSH)
-iptables -I FORWARD -i incusbr0 -o '${_OIFACE}' -p tcp --dport 22 -j ACCEPT
-
-# Allow established/related return traffic
-iptables -I FORWARD -i '${_OIFACE}' -o incusbr0 -m state --state ESTABLISHED,RELATED -j ACCEPT
-
-echo "Egress rules applied"
-EGRESS
-ok "Egress filtering active"
+# 4e. Persist for reload on boot.
+vm_exec "netfilter-persistent save >/dev/null" || die "netfilter-persistent save failed"
+ok "Egress filtering active (persisted)"
 
 # ── Step 3b: Domain filtering proxy (Squid) ───────────────────────
 echo ""
