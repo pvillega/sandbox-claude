@@ -1,19 +1,41 @@
 #!/usr/bin/env bash
 # sandbox-setup — One-time setup: OrbStack machine + Incus + egress rules + golden images
-# Usage: sandbox-setup [--rebuild <stack>]
+# Usage: sandbox-setup [--rebuild <stack>] [--only-stacks a,b,c]
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/../lib/sandbox-common.sh"
 
 STACKS_DIR="${SCRIPT_DIR}/../stacks"
 REBUILD_STACK=""
+ONLY_STACKS=""
 
 # ── Parse args ──────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --rebuild) REBUILD_STACK="$2"; shift 2 ;;
+    --rebuild)     [[ -n "${2:-}" ]] || die "--rebuild requires a value"; REBUILD_STACK="$2"; shift 2 ;;
+    --only-stacks) [[ -n "${2:-}" ]] || die "--only-stacks requires a value"; ONLY_STACKS="$2"; shift 2 ;;
     *) die "Unknown argument: $1" ;;
   esac
 done
+
+# Parse --only-stacks into an array of wanted variants (base is always built).
+WANTED_STACKS=()
+if [[ -n "$ONLY_STACKS" ]]; then
+  IFS=',' read -ra WANTED_STACKS <<< "$ONLY_STACKS"
+  for s in "${WANTED_STACKS[@]}"; do
+    [[ "$s" == "base" ]] && continue
+    [[ -f "${STACKS_DIR}/${s}.sh" ]] || die "Unknown stack in --only-stacks: $s"
+  done
+fi
+
+# Validate --rebuild is within --only-stacks (if both given).
+if [[ -n "$ONLY_STACKS" && -n "$REBUILD_STACK" \
+      && "$REBUILD_STACK" != "all" && "$REBUILD_STACK" != "base" ]]; then
+  found=0
+  for s in "${WANTED_STACKS[@]}"; do
+    [[ "$s" == "$REBUILD_STACK" ]] && found=1 && break
+  done
+  (( found )) || die "--rebuild ${REBUILD_STACK}: not listed in --only-stacks"
+fi
 
 # ── Step 1: Prerequisites ──────────────────────────────────────────
 info "Checking prerequisites..."
@@ -280,12 +302,20 @@ build_golden() {
 # Always build base first
 build_golden "base"
 
-# Build variant stacks
-for stack_file in "${STACKS_DIR}"/*.sh; do
-  stack_name="$(basename "$stack_file" .sh)"
-  [[ "$stack_name" == "base" ]] && continue
-  build_golden "$stack_name"
-done
+# Build variant stacks. With --only-stacks, limit to the named variants;
+# otherwise build every stacks/*.sh.
+if [[ ${#WANTED_STACKS[@]} -gt 0 ]]; then
+  for stack_name in "${WANTED_STACKS[@]}"; do
+    [[ "$stack_name" == "base" ]] && continue
+    build_golden "$stack_name"
+  done
+else
+  for stack_file in "${STACKS_DIR}"/*.sh; do
+    stack_name="$(basename "$stack_file" .sh)"
+    [[ "$stack_name" == "base" ]] && continue
+    build_golden "$stack_name"
+  done
+fi
 
 echo ""
 ok "=== Setup complete ==="
