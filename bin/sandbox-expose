@@ -100,7 +100,7 @@ add_port() {
   # Inbound: host → container (listen on HOST_PORT, connect to container PORT)
   vm_exec "
     incus config device add '${CONTAINER}' '${device_name}' proxy \
-      'listen=${p}:0.0.0.0:${HOST_PORT}' \
+      'listen=${p}:127.0.0.1:${HOST_PORT}' \
       'connect=${p}:127.0.0.1:${PORT}'
   "
 
